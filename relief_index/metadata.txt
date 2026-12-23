@@ -1,0 +1,30 @@
+[general]
+name=Relief Index
+qgisMinimumVersion=4.0
+qgisMaximumVersion=4.99
+supportsQt6=True
+description=Calculate the Relief Index (RI) terrain intensity metric from DEM/DTM data, with contour filtering, focal smoothing, online DEM download, and statistical analysis.
+version=1.0.4
+author=Bartłomiej Szypuła
+email=bartlomiej.szypula@us.edu.pl
+
+about=Relief Index (RI) is a QGIS 4.x plugin for quantitative geomorphometric analysis of terrain relief intensity. It computes the Relief Index (RI = sum(L) / A), defined as the total length of filtered contour lines per unit of valid DEM/DTM area within a regular square or hexagonal grid.
+    
+    Key features:
+    - Hybrid architecture: an intuitive 5-tab GUI dialog (toolbar icon and Raster -> Relief Index menu) plus 5 standalone Processing Toolbox algorithms for batch processing and the Graphical Modeler.
+    - Flexible elevation data input: load local DEM/DTM files (.tif, .asc, .img, .vrt), download Polish GUGiK DTM data (WCS 1 m / 5 m with automatic tiling and WFS Index sheet download/merge), or fetch 30 m global DEMs (SRTM GL1, ALOS AW3D30, ASTER GDEM v3, Copernicus DEM GLO-30) with one-click reprojection to metric CRS (UTM / EPSG:2180) and optional DEM resampling.
+    - Contour generation and noise filtering: automatic removal of small contour artifacts using the k * pi * r threshold (or a custom length threshold, optionally restricted to closed loops).
+    - Basic grid and terrain metrics: square or hexagonal grids aligned to the DEM, configurable minimum valid DEM coverage (dem_pixel), simultaneous calculation of 5 RI units (m/m2, m/ar, m/ha, m/km2, km/km2), mean slope (slope_mean), and local relief (H_min_mx).
+    - Two-stage focal filtering and Comparison Mode: apply moving-window filters (Mean, Median, Gaussian, SD, Min, Max) to the input DEM (Stage A) and/or output RI raster (Stage B), and quantitatively compare raw vs. smoothed results using ME, MAE, RMSE, R2, Pearson r, and Spearman rho.
+    - Outputs and visualization: export to GeoPackage (.gpkg), Shapefile (.shp), GeoTIFF (.tif, Float32, LZW), CSV statistics reports, and an interactive histogram viewer with Excel (.xlsx with embedded chart), CSV, and PNG export.
+    - Bilingual interface: English (ENG) and Polish (PL).
+
+tracker=https://github.com/barciuro/qgis-relief-index/issues
+repository=https://github.com/barciuro/qgis-relief-index
+homepage=https://github.com/barciuro/qgis-relief-index
+category=Analysis
+icon=icon.svg
+experimental=False
+deprecated=False
+hasProcessingProvider=yes
+tags=dem,dtm,nmt,relief index,contours,terrain,geomorphometry,slope,focal filter,gugik,srtm,copernicus
