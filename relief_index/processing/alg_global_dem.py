@@ -18,7 +18,7 @@ class GlobalDemDownloadAlgorithm(QgsProcessingAlgorithm):
     EXTENT = "EXTENT"
     DATASET = "DATASET"
     REPROJECT_MODE = "REPROJECT_MODE"
-    API_KEY = "API_KEY"
+    SERVICE_PARAM = "SERVICE_PARAM"
     OUTPUT_DEM = "OUTPUT_DEM"
 
     def name(self):
@@ -62,7 +62,7 @@ class GlobalDemDownloadAlgorithm(QgsProcessingAlgorithm):
         )
         self.addParameter(
             QgsProcessingParameterString(
-                self.API_KEY,
+                self.SERVICE_PARAM,
                 "Klucz API OpenTopography lub Token Earthdata (opcjonalnie — domyślnie z ustawień wtyczki)",
                 defaultValue="",
                 optional=True,
@@ -83,7 +83,7 @@ class GlobalDemDownloadAlgorithm(QgsProcessingAlgorithm):
 
         dataset_idx = self.parameterAsEnum(parameters, self.DATASET, context)
         reproj_mode = self.parameterAsEnum(parameters, self.REPROJECT_MODE, context)
-        key_override = self.parameterAsString(parameters, self.API_KEY, context).strip()
+        key_override = self.parameterAsString(parameters, self.SERVICE_PARAM, context).strip()
         out_path = self.parameterAsOutputLayer(parameters, self.OUTPUT_DEM, context)
 
         ot_key = key_override if (key_override and dataset_idx in (0, 1, 3)) else None

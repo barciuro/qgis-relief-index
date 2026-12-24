@@ -3,11 +3,12 @@ import math
 import os
 import tempfile
 import urllib.parse
-import urllib.request
 
 import processing
-from qgis.PyQt.QtCore import QSettings
+from qgis.PyQt.QtCore import QByteArray, QSettings, QUrl
+from qgis.PyQt.QtNetwork import QNetworkRequest
 from qgis.core import (
+    QgsBlockingNetworkRequest,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsProject,
@@ -34,6 +35,36 @@ GLOBAL_DATASET_LABELS = [
     "ASTER GDEM v3 (30 m — NASA Earthdata / Planetary Computer)",
     "Copernicus DEM GLO-30 (30 m — OpenTopography / Planetary Computer)",
 ]
+
+
+def _http_get(url: str, extra_headers: dict = None) -> bytes:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Niedozwolony protokół URL: {parsed.scheme}")
+    req = QNetworkRequest(QUrl(url))
+    req.setRawHeader(b"User-Agent", USER_AGENT.encode("utf-8"))
+    if extra_headers:
+        for k, v in extra_headers.items():
+            req.setRawHeader(k.encode("utf-8"), v.encode("utf-8"))
+    net = QgsBlockingNetworkRequest()
+    err = net.get(req)
+    if err != QgsBlockingNetworkRequest.ErrorCode.NoError:
+        raise RuntimeError(net.errorMessage() or f"Błąd HTTP ({err})")
+    return bytes(net.reply().content())
+
+
+def _http_post_json(url: str, payload: bytes) -> bytes:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Niedozwolony protokół URL: {parsed.scheme}")
+    req = QNetworkRequest(QUrl(url))
+    req.setRawHeader(b"User-Agent", USER_AGENT.encode("utf-8"))
+    req.setRawHeader(b"Content-Type", b"application/json")
+    net = QgsBlockingNetworkRequest()
+    err = net.post(req, QByteArray(payload))
+    if err != QgsBlockingNetworkRequest.ErrorCode.NoError:
+        raise RuntimeError(net.errorMessage() or f"Błąd HTTP POST ({err})")
+    return bytes(net.reply().content())
 
 
 def get_api_keys() -> dict:
@@ -153,10 +184,7 @@ def _download_opentopography(demtype: str, ext4326: QgsRectangle, api_key: str, 
     if feedback:
         feedback.pushInfo(f"Pobieranie {demtype} z OpenTopography API...")
 
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        raw = resp.read()
-
+    raw = _http_get(url)
     if raw[:4] not in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
         msg = raw[:300].decode("utf-8", errors="ignore")
         raise RuntimeError(f"Błąd OpenTopography API ({demtype}): {msg}")
@@ -174,15 +202,7 @@ def _download_mpc_stac_cog(collection: str, ext4326: QgsRectangle, out_tif: str,
         "limit": 16,
     }).encode("utf-8")
 
-    req = urllib.request.Request(
-        MPC_STAC_SEARCH_URL,
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-
+    data = json.loads(_http_post_json(MPC_STAC_SEARCH_URL, payload).decode("utf-8"))
     features = data.get("features", [])
     if not features:
         raise RuntimeError(f"Brak kafelków w kolekcji Planetary Computer '{collection}' dla zadanego zasięgu.")
@@ -194,12 +214,8 @@ def _download_mpc_stac_cog(collection: str, ext4326: QgsRectangle, out_tif: str,
         if not asset or "href" not in asset:
             continue
         href = asset["href"]
-        sign_req = urllib.request.Request(
-            f"{MPC_SIGN_URL}?href={urllib.parse.quote(href, safe='')}",
-            headers={"User-Agent": USER_AGENT},
-        )
-        with urllib.request.urlopen(sign_req, timeout=30) as sresp:
-            signed_href = json.loads(sresp.read().decode("utf-8")).get("href", href)
+        sign_url = f"{MPC_SIGN_URL}?href={urllib.parse.quote(href, safe='')}"
+        signed_href = json.loads(_http_get(sign_url).decode("utf-8")).get("href", href)
         signed_urls.append(f"/vsicurl/{signed_href}")
 
     if not signed_urls:
@@ -262,12 +278,7 @@ def _download_aster_earthdata(ext4326: QgsRectangle, token: str, out_tif: str, c
         url = f"{LPDAAC_ASTER_BASE}/{tname}_dem.tif"
         if feedback:
             feedback.pushInfo(f"Pobieranie kafelka ASTER GDEM v3 ({idx}/{len(tiles)}): {tname}...")
-        req = urllib.request.Request(
-            url,
-            headers={"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT},
-        )
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            raw = resp.read()
+        raw = _http_get(url, extra_headers={"Authorization": f"Bearer {token}"})
         if raw[:4] not in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
             raise RuntimeError(
                 f"NASA Earthdata odrzuciła token lub kafelek {tname} nie istnieje (np. ocean)."

@@ -170,8 +170,8 @@ def extract_vector_field_values(layer, field_name: str, id_field: str = "grid_id
         try:
             fval = float(val)
         except (TypeError, ValueError):
-            continue
-        if math.isfinite(fval):
+            fval = None
+        if fval is not None and math.isfinite(fval):
             key = feat[id_field] if has_id else feat.id()
             out[key] = fval
     return out

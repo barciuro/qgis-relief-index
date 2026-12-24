@@ -4,7 +4,7 @@ qgisMinimumVersion=4.0
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Calculate the Relief Index (RI) terrain intensity metric from DEM/DTM data, with contour filtering, focal smoothing, online DEM download, and statistical analysis.
-version=1.0.4
+version=1.0.6
 author=Bartłomiej Szypuła
 email=bartlomiej.szypula@us.edu.pl
 

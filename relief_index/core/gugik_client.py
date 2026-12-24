@@ -2,12 +2,13 @@ import math
 import os
 import tempfile
 import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
 
 import processing
-from qgis.PyQt.QtCore import QSettings
+from qgis.PyQt.QtCore import QSettings, QUrl
+from qgis.PyQt.QtNetwork import QNetworkRequest
+from qgis.PyQt.QtXml import QDomDocument
 from qgis.core import (
+    QgsBlockingNetworkRequest,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsProject,
@@ -77,25 +78,67 @@ def compute_wcs_tiles(xmin: float, ymin: float, xmax: float, ymax: float, max_ti
     return tiles
 
 
-def _http_get_bytes(url: str, timeout: int = 90) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+def _http_get_bytes(url: str) -> bytes:
+    """Pobiera zasób HTTP/HTTPS przy użyciu natywnego QgsBlockingNetworkRequest."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Niedozwolony protokół URL: {parsed.scheme}")
+    req = QNetworkRequest(QUrl(url))
+    req.setRawHeader(b"User-Agent", USER_AGENT.encode("utf-8"))
+    net = QgsBlockingNetworkRequest()
+    err = net.get(req)
+    if err != QgsBlockingNetworkRequest.ErrorCode.NoError:
+        raise RuntimeError(net.errorMessage() or f"Błąd HTTP ({err})")
+    return bytes(net.reply().content())
+
+
+def _parse_xml_root(xml_bytes: bytes):
+    """Parsuje XML bezpiecznie przy użyciu Qt QDomDocument."""
+    doc = QDomDocument()
+    ok = doc.setContent(xml_bytes)
+    if isinstance(ok, tuple):
+        ok = ok[0]
+    if not ok:
+        raise RuntimeError("Nieprawidłowa odpowiedź XML z serwera GUGiK.")
+    return doc.documentElement()
+
+
+def _iter_dom_elements(elem):
+    """Iteruje rekurencyjnie po wszystkich elementach QDomElement."""
+    stack = [elem]
+    while stack:
+        current = stack.pop()
+        if current.isNull():
+            continue
+        yield current
+        children = []
+        child = current.firstChildElement()
+        while not child.isNull():
+            children.append(child)
+            child = child.nextSiblingElement()
+        stack.extend(reversed(children))
+
+
+def _local_tag(elem) -> str:
+    tag = elem.tagName()
+    return tag.split(":")[-1] if ":" in tag else tag
 
 
 def _discover_wcs_coverage_id(wcs_url: str) -> str:
     """Odczytuje pierwszą nazwę CoverageId z GetCapabilities usługi WCS GUGiK."""
     cap_url = f"{wcs_url}?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCapabilities"
+    fallback_id = "DTM_PL-KRON86-NH_TIFF" if "KRON" in wcs_url else "DTM_PL-EVRF2007-NH_TIFF"
     try:
-        raw = _http_get_bytes(cap_url, timeout=30)
-        root = ET.fromstring(raw)
-        for elem in root.iter():
-            tag = elem.tag.split("}")[-1]
-            if tag in ("CoverageId", "Identifier") and elem.text:
-                return elem.text.strip()
+        raw = _http_get_bytes(cap_url)
+        root = _parse_xml_root(raw)
+        for elem in _iter_dom_elements(root):
+            if _local_tag(elem) in ("CoverageId", "Identifier"):
+                txt = elem.text().strip()
+                if txt:
+                    return txt
     except Exception:
-        pass
-    return "DTM_PL-KRON86-NH_TIFF" if "KRON" in wcs_url else "DTM_PL-EVRF2007-NH_TIFF"
+        return fallback_id
+    return fallback_id
 
 
 def download_gugik_wcs(
@@ -114,7 +157,6 @@ def download_gugik_wcs(
     if not wcs_url:
         wcs_url = urls["wcs_1m"] if resolution_m <= 2.5 else urls["wcs_5m"]
 
-    # GUGiK WCS ma limit ok. 7 km2 na zapytanie (dla 1m bezpieczny kafelek to 2000x2000 m = 4 km2)
     max_tile_m = 2000.0 if resolution_m <= 2.5 else 10000.0
     tiles = compute_wcs_tiles(
         extent_2180.xMinimum(),
@@ -144,7 +186,6 @@ def download_gugik_wcs(
         w_px = max(2, int(round((x1 - x0) / resolution_m)))
         h_px = max(2, int(round((y1 - y0) / resolution_m)))
 
-        # WCS 1.0.0 GetCoverage (najbardziej stabilny w Geoportalu GUGiK dla GeoTIFF)
         params_100 = urllib.parse.urlencode({
             "SERVICE": "WCS",
             "VERSION": "1.0.0",
@@ -158,7 +199,6 @@ def download_gugik_wcs(
         })
         url_100 = f"{wcs_url}?{params_100}"
 
-        # Fallback WCS 2.0.1
         url_201 = (
             f"{wcs_url}?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage"
             f"&COVERAGEID={urllib.parse.quote(coverage_id)}"
@@ -171,7 +211,7 @@ def download_gugik_wcs(
         last_err = None
         for try_url in (url_100, url_201):
             try:
-                raw = _http_get_bytes(try_url, timeout=90)
+                raw = _http_get_bytes(try_url)
                 if raw[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
                     data = raw
                     break
@@ -246,20 +286,23 @@ def parse_wfs_sheets_gml(gml_bytes: bytes) -> list:
     Parsuje odpowiedź GML z usługi WFS Skorowidze GUGiK.
     Zwraca listę słowników: godlo, rok, uklad_wys, rozdzielczosc, format, url.
     """
-    root = ET.fromstring(gml_bytes)
+    root = _parse_xml_root(gml_bytes)
     sheets = []
     seen_urls = set()
 
-    for member in root.iter():
-        tag_local = member.tag.split("}")[-1].lower()
-        if tag_local not in ("member", "featuremember"):
+    for member in _iter_dom_elements(root):
+        if _local_tag(member).lower() not in ("member", "featuremember"):
             continue
-        for feature in member:
+        feature = member.firstChildElement()
+        while not feature.isNull():
             props = {}
-            for child in feature:
-                key = child.tag.split("}")[-1].lower()
-                if child.text and child.text.strip():
-                    props[key] = child.text.strip()
+            child = feature.firstChildElement()
+            while not child.isNull():
+                key = _local_tag(child).lower()
+                txt = child.text().strip()
+                if txt:
+                    props[key] = txt
+                child = child.nextSiblingElement()
 
             url = (
                 props.get("url_do_pobrania")
@@ -267,18 +310,17 @@ def parse_wfs_sheets_gml(gml_bytes: bytes) -> list:
                 or props.get("link")
                 or ""
             )
-            if not url or url in seen_urls:
-                continue
-            seen_urls.add(url)
-
-            sheets.append({
-                "godlo": props.get("godlo", props.get("arkusz", "—")),
-                "rok": props.get("akt_rok", props.get("rok", "—")),
-                "uklad_wys": props.get("uklad_wys", "PL-EVRF2007-NH"),
-                "rozdzielczosc": props.get("char_przestrzenny", props.get("grid", "1.0 m")),
-                "format": props.get("format", "ARC/INFO ASCII GRID"),
-                "url": url,
-            })
+            if url and url not in seen_urls:
+                seen_urls.add(url)
+                sheets.append({
+                    "godlo": props.get("godlo", props.get("arkusz", "—")),
+                    "rok": props.get("akt_rok", props.get("rok", "—")),
+                    "uklad_wys": props.get("uklad_wys", "PL-EVRF2007-NH"),
+                    "rozdzielczosc": props.get("char_przestrzenny", props.get("grid", "1.0 m")),
+                    "format": props.get("format", "ARC/INFO ASCII GRID"),
+                    "url": url,
+                })
+            feature = feature.nextSiblingElement()
 
     sheets.sort(key=lambda s: (str(s["rok"]), str(s["godlo"])), reverse=True)
     return sheets
@@ -293,17 +335,16 @@ def query_gugik_wfs_sheets(extent_2180: QgsRectangle, wfs_url: str = None, feedb
         feedback.pushInfo("Pobieranie listy warstw ze skorowidza WFS GUGiK...")
 
     cap_url = f"{wfs_url}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetCapabilities"
-    cap_bytes = _http_get_bytes(cap_url, timeout=45)
-    cap_root = ET.fromstring(cap_bytes)
+    cap_bytes = _http_get_bytes(cap_url)
+    cap_root = _parse_xml_root(cap_bytes)
 
     type_names = []
-    for elem in cap_root.iter():
-        if elem.tag.split("}")[-1] == "Name" and elem.text:
-            name = elem.text.strip()
-            if "skorowidz" in name.lower() or "nmt" in name.lower():
+    for elem in _iter_dom_elements(cap_root):
+        if _local_tag(elem) == "Name":
+            name = elem.text().strip()
+            if name and ("skorowidz" in name.lower() or "nmt" in name.lower()):
                 type_names.append(name)
 
-    # Sortuj malejąco po roku, sprawdzając maksymalnie 6 najnowszych warstw rocznikowych
     type_names = sorted(set(type_names), reverse=True)[:6]
     if not type_names:
         raise RuntimeError("Nie znaleziono warstw skorowidzów w usłudze WFS GUGiK.")
@@ -325,14 +366,15 @@ def query_gugik_wfs_sheets(extent_2180: QgsRectangle, wfs_url: str = None, feedb
             "COUNT": 50,
         })
         try:
-            gml = _http_get_bytes(f"{wfs_url}?{params}", timeout=45)
+            gml = _http_get_bytes(f"{wfs_url}?{params}")
             found = parse_wfs_sheets_gml(gml)
             for item in found:
                 if item["url"] not in seen:
                     seen.add(item["url"])
                     all_sheets.append(item)
-        except Exception:
-            continue
+        except Exception as exc:
+            if feedback:
+                feedback.pushWarning(f"Pominięto warstwę WFS {tn}: {exc}")
 
     return all_sheets
 
@@ -359,7 +401,7 @@ def download_and_merge_wfs_sheets(
         if feedback:
             feedback.pushInfo(f"Pobieranie arkusza {idx}/{len(sheet_urls)}: {fname}...")
 
-        data = _http_get_bytes(url, timeout=180)
+        data = _http_get_bytes(url)
         with open(local_path, "wb") as fh:
             fh.write(data)
         downloaded.append(local_path)

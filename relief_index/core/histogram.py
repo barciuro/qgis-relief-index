@@ -1,7 +1,16 @@
 import csv
 import math
 import zipfile
-from xml.sax.saxutils import escape as _xml_escape
+def _xml_escape(text: str) -> str:
+    """Escapes special XML characters without importing xml.sax."""
+    return (
+        str(text)
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&apos;")
+    )
 import numpy as np
 
 from .statistics import extract_raster_values
