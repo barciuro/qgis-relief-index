@@ -104,7 +104,6 @@ def _parse_xml_root(xml_bytes: bytes):
 
 
 def _iter_dom_elements(elem):
-    """Iteruje rekurencyjnie po wszystkich elementach QDomElement."""
     stack = [elem]
     while stack:
         current = stack.pop()
@@ -125,7 +124,6 @@ def _local_tag(elem) -> str:
 
 
 def _discover_wcs_coverage_id(wcs_url: str) -> str:
-    """Odczytuje pierwszą nazwę CoverageId z GetCapabilities usługi WCS GUGiK."""
     cap_url = f"{wcs_url}?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCapabilities"
     fallback_id = "DTM_PL-KRON86-NH_TIFF" if "KRON" in wcs_url else "DTM_PL-EVRF2007-NH_TIFF"
     try:
@@ -149,10 +147,6 @@ def download_gugik_wcs(
     context=None,
     feedback=None,
 ) -> str:
-    """
-    Pobiera NMT z usługi WCS GUGiK (1×1 m lub 5×5 m, PL-EVRF2007-NH) w EPSG:2180.
-    Automatycznie dzieli duże obszary na kafelki i łączy w jeden plik GeoTIFF.
-    """
     urls = get_gugik_urls()
     if not wcs_url:
         wcs_url = urls["wcs_1m"] if resolution_m <= 2.5 else urls["wcs_5m"]
@@ -267,7 +261,7 @@ def download_gugik_wcs(
                 "TARGET_CRS": QgsCoordinateReferenceSystem("EPSG:2180"),
                 "NODATA": None,
                 "COPY_SUBDATASETS": False,
-                "OPTIONS": "COMPRESS=LZW",
+                "OPTIONS": "COMPRESS=LZW|TILED=YES|NUM_THREADS=ALL_CPUS",
                 "EXTRA": "",
                 "DATA_TYPE": 0,
                 "OUTPUT": output_path,
@@ -282,10 +276,6 @@ def download_gugik_wcs(
 
 
 def parse_wfs_sheets_gml(gml_bytes: bytes) -> list:
-    """
-    Parsuje odpowiedź GML z usługi WFS Skorowidze GUGiK.
-    Zwraca listę słowników: godlo, rok, uklad_wys, rozdzielczosc, format, url.
-    """
     root = _parse_xml_root(gml_bytes)
     sheets = []
     seen_urls = set()
@@ -327,7 +317,6 @@ def parse_wfs_sheets_gml(gml_bytes: bytes) -> list:
 
 
 def query_gugik_wfs_sheets(extent_2180: QgsRectangle, wfs_url: str = None, feedback=None) -> list:
-    """Odpytuje skorowidz WFS GUGiK o dostępne arkusze NMT dla zadanego zasięgu (EPSG:2180)."""
     if not wfs_url:
         wfs_url = get_gugik_urls()["wfs_index"]
 
@@ -385,7 +374,6 @@ def download_and_merge_wfs_sheets(
     context=None,
     feedback=None,
 ) -> str:
-    """Pobiera wskazane pliki arkuszy NMT (.asc/.tif) z adresów WFS i scala je w GeoTIFF (EPSG:2180)."""
     if not sheet_urls:
         raise ValueError("Nie zaznaczono żadnych arkuszy WFS do pobrania.")
 
@@ -438,7 +426,7 @@ def download_and_merge_wfs_sheets(
             "TARGET_CRS": QgsCoordinateReferenceSystem("EPSG:2180"),
             "NODATA": None,
             "COPY_SUBDATASETS": False,
-            "OPTIONS": "COMPRESS=LZW",
+            "OPTIONS": "COMPRESS=LZW|TILED=YES|NUM_THREADS=ALL_CPUS",
             "EXTRA": "",
             "DATA_TYPE": 0,
             "OUTPUT": output_path,

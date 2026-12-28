@@ -5,9 +5,17 @@ from qgis.core import QgsFeature, QgsField, QgsFields, QgsGeometry, QgsVectorLay
 
 
 def _is_closed_loop(geom: QgsGeometry, tol: float = 1e-6) -> bool:
-    """Sprawdza, czy pojedyncza linia tworzy zamkniętą pętlę."""
+    """Szybkie sprawdzenie (O(1) bez kopiowania wierzchołków), czy linia tworzy zamkniętą pętlę."""
     if geom.isNull() or geom.isEmpty():
         return False
+    abstract = geom.constGet()
+    if abstract is not None and hasattr(abstract, "numPoints") and hasattr(abstract, "pointN"):
+        n_pts = abstract.numPoints()
+        if n_pts < 3:
+            return False
+        p0 = abstract.pointN(0)
+        p1 = abstract.pointN(n_pts - 1)
+        return math.hypot(p0.x() - p1.x(), p0.y() - p1.y()) <= tol
     pts = geom.asPolyline()
     if len(pts) < 3:
         return False
@@ -40,6 +48,7 @@ def generate_and_filter_contours(
     """
     Generuje poziomice z DEM, rozbija na singleparts i dzieli na:
     (kept_layer, rejected_layer, used_threshold_m).
+    Zoptymalizowane pod duże modele: test zamkniętej pętli wykonywany tylko dla linii <= próg.
     """
     threshold = (
         custom_min_length
@@ -79,43 +88,72 @@ def generate_and_filter_contours(
     single_layer: QgsVectorLayer = single_res["OUTPUT"]
 
     out_fields = QgsFields(single_layer.fields())
-    if out_fields.indexOf("length_m") == -1:
+    len_idx = out_fields.indexOf("length_m")
+    append_len = len_idx == -1
+    if append_len:
         out_fields.append(QgsField("length_m", QMetaType.Type.Double))
+        len_idx = len(out_fields) - 1
 
     crs_auth = dem_layer.crs().authid()
     kept = QgsVectorLayer(f"LineString?crs={crs_auth}", "contours_kept", "memory")
     rejected = QgsVectorLayer(f"LineString?crs={crs_auth}", "contours_rejected", "memory")
 
-    kept.dataProvider().addAttributes(out_fields)
+    kept_dp = kept.dataProvider()
+    rej_dp = rejected.dataProvider()
+    kept_dp.addAttributes(out_fields)
     kept.updateFields()
-    rejected.dataProvider().addAttributes(out_fields)
+    rej_dp.addAttributes(out_fields)
     rejected.updateFields()
 
-    kept_feats = []
-    rejected_feats = []
+    kept_batch = []
+    rej_batch = []
+    batch_size = 10000
 
-    for feat in single_layer.getFeatures():
+    total = single_layer.featureCount() or 1
+    last_pct = -1
+
+    for idx, feat in enumerate(single_layer.getFeatures()):
+        if feedback and feedback.isCanceled():
+            break
+
         geom = feat.geometry()
         length = geom.length()
-        should_check = _is_closed_loop(geom) if closed_only else True
+
+        # Kluczowa optymalizacja: najpierw tani test długości, dopiero potem test zamkniętej pętli!
+        is_rejected = False
+        if length <= threshold:
+            is_rejected = _is_closed_loop(geom) if closed_only else True
 
         out_feat = QgsFeature(out_fields)
         out_feat.setGeometry(geom)
-        attrs = list(feat.attributes())
-        if len(attrs) < len(out_fields):
-            attrs.append(round(length, 4))
+        attrs = feat.attributes()
+        r_len = round(length, 4)
+        if append_len:
+            attrs.append(r_len)
         else:
-            attrs[out_fields.indexOf("length_m")] = round(length, 4)
+            attrs[len_idx] = r_len
         out_feat.setAttributes(attrs)
 
-        if should_check and length <= threshold:
-            rejected_feats.append(out_feat)
+        if is_rejected:
+            rej_batch.append(out_feat)
+            if len(rej_batch) >= batch_size:
+                rej_dp.addFeatures(rej_batch)
+                rej_batch.clear()
         else:
-            kept_feats.append(out_feat)
+            kept_batch.append(out_feat)
+            if len(kept_batch) >= batch_size:
+                kept_dp.addFeatures(kept_batch)
+                kept_batch.clear()
 
-    if kept_feats:
-        kept.dataProvider().addFeatures(kept_feats)
-    if rejected_feats:
-        rejected.dataProvider().addFeatures(rejected_feats)
+        if feedback:
+            pct = int((idx / total) * 100)
+            if pct != last_pct:
+                last_pct = pct
+                feedback.setProgress(pct)
+
+    if kept_batch:
+        kept_dp.addFeatures(kept_batch)
+    if rej_batch:
+        rej_dp.addFeatures(rej_batch)
 
     return kept, rejected, threshold

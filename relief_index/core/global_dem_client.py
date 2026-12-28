@@ -82,7 +82,6 @@ def set_api_keys(opentopo_key: str, earthdata_token: str):
 
 
 def compute_utm_epsg(lon: float, lat: float) -> str:
-    """Wyznacza kod EPSG strefy UTM (WGS84) na podstawie środka obszaru."""
     zone = int(math.floor((lon + 180.0) / 6.0)) + 1
     zone = max(1, min(60, zone))
     base = 32600 if lat >= 0.0 else 32700
@@ -98,7 +97,6 @@ def transform_extent_to_4326(extent: QgsRectangle, src_crs: QgsCoordinateReferen
 
 
 def aster_tile_names(west: float, south: float, east: float, north: float) -> list:
-    """Wyznacza nazwy kafelków 1°×1° ASTER GDEM v3 pokrywających zadany zasięg WGS84."""
     lat_min = int(math.floor(south))
     lat_max = int(math.floor(north))
     lon_min = int(math.floor(west))
@@ -120,11 +118,6 @@ def reproject_dem_to_metric(
     context=None,
     feedback=None,
 ) -> tuple:
-    """
-    Reprojektuje raster z układu geograficznego (np. EPSG:4326) do układu metrycznego
-    (automatyczna strefa UTM lub wskazany EPSG, np. EPSG:2180) z resamplingiem Bilinear.
-    Zwraca (sciezka_wyjsciowa, docelowy_epsg).
-    """
     lyr = QgsRasterLayer(input_raster_path, "dem_src")
     if not lyr.isValid():
         raise RuntimeError(f"Nie można otworzyć rastra do reprojekcji: {input_raster_path}")
@@ -147,11 +140,11 @@ def reproject_dem_to_metric(
             "INPUT": input_raster_path,
             "SOURCE_CRS": lyr.crs(),
             "TARGET_CRS": QgsCoordinateReferenceSystem(target_crs_authid),
-            "RESAMPLING": 1,  # Bilinear
+            "RESAMPLING": 1,
             "NODATA": -9999.0,
             "TARGET_RESOLUTION": None,
-            "OPTIONS": "COMPRESS=LZW",
-            "DATA_TYPE": 6,  # Float32
+            "OPTIONS": "COMPRESS=LZW|TILED=YES|NUM_THREADS=ALL_CPUS",
+            "DATA_TYPE": 6,
             "TARGET_EXTENT": None,
             "TARGET_EXTENT_CRS": None,
             "MULTITHREADING": True,
@@ -195,7 +188,6 @@ def _download_opentopography(demtype: str, ext4326: QgsRectangle, api_key: str, 
 
 
 def _download_mpc_stac_cog(collection: str, ext4326: QgsRectangle, out_tif: str, context=None, feedback=None) -> str:
-    """Pobiera i przycina kafelki COG z Microsoft Planetary Computer STAC (bez logowania)."""
     payload = json.dumps({
         "collections": [collection],
         "bbox": [ext4326.xMinimum(), ext4326.yMinimum(), ext4326.xMaximum(), ext4326.yMaximum()],
@@ -253,7 +245,7 @@ def _download_mpc_stac_cog(collection: str, ext4326: QgsRectangle, out_tif: str,
             "PROJWIN": extent_str,
             "OVERCRS": False,
             "NODATA": -9999.0,
-            "OPTIONS": "COMPRESS=LZW",
+            "OPTIONS": "COMPRESS=LZW|TILED=YES|NUM_THREADS=ALL_CPUS",
             "DATA_TYPE": 0,
             "EXTRA": "",
             "OUTPUT": out_tif,
@@ -265,7 +257,6 @@ def _download_mpc_stac_cog(collection: str, ext4326: QgsRectangle, out_tif: str,
 
 
 def _download_aster_earthdata(ext4326: QgsRectangle, token: str, out_tif: str, context=None, feedback=None) -> str:
-    """Pobiera kafelki ASTER GDEM v3 (ASTGTM.003) z NASA Earthdata przy użyciu Bearer Tokena."""
     tiles = aster_tile_names(
         ext4326.xMinimum(), ext4326.yMinimum(), ext4326.xMaximum(), ext4326.yMaximum()
     )
@@ -316,7 +307,7 @@ def _download_aster_earthdata(ext4326: QgsRectangle, token: str, out_tif: str, c
             "PROJWIN": extent_str,
             "OVERCRS": False,
             "NODATA": -9999.0,
-            "OPTIONS": "COMPRESS=LZW",
+            "OPTIONS": "COMPRESS=LZW|TILED=YES|NUM_THREADS=ALL_CPUS",
             "DATA_TYPE": 0,
             "EXTRA": "",
             "OUTPUT": out_tif,
@@ -330,17 +321,13 @@ def _download_aster_earthdata(ext4326: QgsRectangle, token: str, out_tif: str, c
 def download_global_dem(
     extent_4326: QgsRectangle,
     dataset_idx: int = DATASET_SRTM,
-    reproject_mode: int = 0,  # 0 = Auto UTM, 1 = EPSG:2180, 2 = Keep EPSG:4326
+    reproject_mode: int = 0,
     output_path: str = None,
     opentopo_key: str = None,
     earthdata_token: str = None,
     context=None,
     feedback=None,
 ) -> tuple:
-    """
-    Pobiera wybrany model globalny (30 m) i opcjonalnie reprojektuje go do układu metrycznego.
-    Zwraca (sciezka_wyjsciowa, epsg_wyjsciowy).
-    """
     keys = get_api_keys()
     ot_key = opentopo_key if opentopo_key is not None else keys["opentopo_key"]
     ed_tok = earthdata_token if earthdata_token is not None else keys["earthdata_token"]

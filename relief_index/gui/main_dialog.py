@@ -1,6 +1,7 @@
 import math
 import os
 import tempfile
+import time
 from qgis.PyQt.QtCore import Qt, QCoreApplication
 from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
@@ -42,6 +43,7 @@ from ..core.dem_tools import (
     FILTER_LABELS,
     apply_focal_filter,
     compute_slope,
+    configure_gdal_performance,
     inspect_dem,
     resample_dem,
 )
@@ -74,28 +76,39 @@ from .settings_dialog import SettingsDialog
 
 
 class _DialogFeedback(QgsProcessingFeedback):
-    """Przekazuje postęp i komunikaty z silnika obliczeniowego do okna dialogowego."""
+    """Przekazuje postęp i komunikaty z silnika obliczeniowego do okna dialogowego (z ograniczaniem odświeżania UI)."""
 
     def __init__(self, progress_bar: QProgressBar, log_widget: QPlainTextEdit):
         super().__init__()
         self._bar = progress_bar
         self._log = log_widget
+        self._last_pct = -1
+        self._last_flush = 0.0
+
+    def _maybe_flush(self, force: bool = False):
+        now = time.monotonic()
+        if force or (now - self._last_flush) >= 0.15:
+            self._last_flush = now
+            QCoreApplication.processEvents()
 
     def setProgress(self, progress):
-        self._bar.setValue(max(0, min(100, int(progress))))
-        QCoreApplication.processEvents()
+        pct = max(0, min(100, int(progress)))
+        if pct != self._last_pct:
+            self._last_pct = pct
+            self._bar.setValue(pct)
+            self._maybe_flush(force=(pct in (0, 100)))
 
     def pushInfo(self, info):
         self._log.appendPlainText(f"[INFO] {info}")
-        QCoreApplication.processEvents()
+        self._maybe_flush()
 
     def pushWarning(self, warning):
         self._log.appendPlainText(f"[UWAGA] {warning}")
-        QCoreApplication.processEvents()
+        self._maybe_flush(force=True)
 
     def reportError(self, error, fatalError=False):
         self._log.appendPlainText(f"[BŁĄD] {error}")
-        QCoreApplication.processEvents()
+        self._maybe_flush(force=True)
 
 
 class ReliefIndexDialog(QDialog):
@@ -1101,6 +1114,7 @@ class ReliefIndexDialog(QDialog):
         feedback = _DialogFeedback(self.progress_bar, self.log_box)
 
         try:
+            configure_gdal_performance(feedback)
             base_dem = dem
             if self.chk_resample.isChecked():
                 target_res = self.spn_target_res.value()

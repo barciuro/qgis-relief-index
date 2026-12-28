@@ -20,6 +20,7 @@ from ..core.dem_tools import (
     FILTER_LABELS,
     apply_focal_filter,
     compute_slope,
+    configure_gdal_performance,
     inspect_dem,
     resample_dem,
 )
@@ -283,6 +284,7 @@ class ReliefIndexAlgorithm(QgsProcessingAlgorithm):
         )
 
     def processAlgorithm(self, parameters, context, feedback):
+        configure_gdal_performance(feedback)
         dem_layer = self.parameterAsRasterLayer(parameters, self.INPUT_DEM, context)
         if dem_layer is None or not dem_layer.isValid():
             raise QgsProcessingException("Nieprawidłowa warstwa wejściowa DEM.")
