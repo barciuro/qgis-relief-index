@@ -156,4 +156,8 @@ def generate_and_filter_contours(
     if rej_batch:
         rej_dp.addFeatures(rej_batch)
 
+    # Budowa indeksu przestrzennego w pamięci (kluczowe dla szybkości native:sumlinelengths)
+    if kept.featureCount() > 0:
+        kept_dp.createSpatialIndex()
+
     return kept, rejected, threshold

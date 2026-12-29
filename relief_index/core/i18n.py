@@ -4,7 +4,7 @@ SETTINGS_PREFIX = "relief_index"
 
 TRANSLATIONS = {
     "pl": {
-        "plugin_title": "Relief Index (RI) — Analiza Rzeźby Terenu (v1.0.7)",
+        "plugin_title": "Relief Index (RI) — Analiza Rzeźby Terenu (v1.0.10)",
         "lang_label": "Język / Language:",
         "tab_input": "1. Dane wejściowe",
         "tab_grid": "2. Poziomice i Siatka",
@@ -110,7 +110,7 @@ TRANSLATIONS = {
         "msg_dual_needs_filter": "Tryb porównawczy wymaga włączenia co najmniej jednego filtru strefowego (Etap A i/lub Etap B).\nZaznacz wybrany etap w zakładce 3 (Filtry strefowe) lub odznacz Tryb porównawczy.",
     },
     "en": {
-        "plugin_title": "Relief Index (RI) — Terrain Relief Analysis (v1.0.7)",
+        "plugin_title": "Relief Index (RI) — Terrain Relief Analysis (v1.0.10)",
         "lang_label": "Language / Język:",
         "tab_input": "1. Input Data",
         "tab_grid": "2. Contours & Grid",

@@ -4,14 +4,14 @@ qgisMinimumVersion=4.0
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Calculate the Relief Index (RI) terrain intensity metric from DEM/DTM data, with contour filtering, focal smoothing, online DEM download, and statistical analysis.
-version=1.0.7
+version=1.0.10
 author=Bartłomiej Szypuła
 email=bartlomiej.szypula@us.edu.pl
 
 about=Relief Index (RI) is a QGIS 4.x plugin for quantitative geomorphometric analysis of terrain relief intensity. It computes the Relief Index (RI = sum(L) / A), defined as the total length of filtered contour lines per unit of valid DEM/DTM area within a regular square or hexagonal grid.
     
     Key features:
-    - High-performance engine (v1.0.7): native C++ contour-length summation (native:sumlinelengths), valid-cell pre-filtering, multithreaded tiled focal filters (ThreadPoolExecutor), automatic GDAL multi-core threading (ALL_CPUS) & RAM cache tuning, and throttled GUI progress updates for large DEMs.
+    - High-performance memory-safe multithreaded engine (v1.0.10): pre-flight RAM guard, Direct Raster-Only GeoTIFF mode (225M+ cells in ~2.5 GB RAM), zero-copy band-partitioned parallel contour clipping, streaming GPKG/SHP vector export, multi-core NumPy Horn 3x3 slope, multi-core square-grid zonal stats & exact vectorized contour-length clipping, multithreaded focal filters, and auto-scaled 8-10 GB GDAL RAM cache, valid-cell pre-filtering, multithreaded tiled focal filters (ThreadPoolExecutor), automatic GDAL multi-core threading (ALL_CPUS) & RAM cache tuning, and throttled GUI progress updates for large DEMs.
     - Hybrid architecture: an intuitive 5-tab GUI dialog (toolbar icon and Raster -> Relief Index menu) plus 5 standalone Processing Toolbox algorithms for batch processing and the Graphical Modeler.
     - Flexible elevation data input: load local DEM/DTM files (.tif, .asc, .img, .vrt), download Polish GUGiK DTM data (WCS 1 m / 5 m with automatic tiling and WFS Index sheet download/merge), or fetch 30 m global DEMs (SRTM GL1, ALOS AW3D30, ASTER GDEM v3, Copernicus DEM GLO-30) with one-click reprojection to metric CRS (UTM / EPSG:2180) and optional DEM resampling.
     - Contour generation and noise filtering: automatic removal of small contour artifacts using the k * pi * r threshold (or a custom length threshold, optionally restricted to closed loops).

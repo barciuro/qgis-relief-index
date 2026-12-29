@@ -53,7 +53,13 @@ from ..core.global_dem_client import (
     reproject_dem_to_metric,
     transform_extent_to_4326,
 )
-from ..core.grid_ri import RI_FIELDS, compute_ri_grid, rasterize_ri_grid
+from ..core.grid_ri import (
+    RI_FIELDS,
+    compute_ri_grid,
+    compute_ri_square_direct,
+    estimate_grid_cell_count,
+    rasterize_ri_grid,
+)
 from ..core.gugik_client import (
     download_and_merge_wfs_sheets,
     download_gugik_wcs,
@@ -956,6 +962,7 @@ class ReliefIndexDialog(QDialog):
         feedback,
         save_outputs: bool = True,
         raster_suffix: str = None,
+        force_raster_only: bool = False,
     ):
         r_suf = suffix if raster_suffix is None else raster_suffix
         work_dem = base_dem
@@ -968,17 +975,35 @@ class ReliefIndexDialog(QDialog):
             smoothed_path, _ = apply_focal_filter(work_dem, flt_a, win_a, in_m_a, None, feedback)
             work_dem = QgsRasterLayer(smoothed_path, f"dem_smooth{suffix}")
 
+        grid_type = 2 if self.cmb_grid_type.currentIndex() == 0 else 4
+        grid_size = self.spn_grid_size.value()
+        min_cov = self.spn_min_cov.value()
+        ri_field = RI_FIELDS[self.cmb_raster_field.currentIndex()]
+
+        grid_out_path = self.txt_out_grid.text().strip() if save_outputs else ""
+        if grid_out_path and suffix:
+            root, ext = os.path.splitext(grid_out_path)
+            grid_out_path = f"{root}{suffix}{ext}"
+
+        need_vector = (not force_raster_only) and (
+            self.chk_load_grid.isChecked() or bool(grid_out_path) or grid_type != 2
+        )
+
         slope_out = self.txt_out_slope.text().strip() if save_outputs else ""
         if slope_out and suffix:
             root, ext = os.path.splitext(slope_out)
             slope_out = f"{root}{suffix}{ext}"
-        slope_path = compute_slope(
-            work_dem,
-            self.chk_slope_pct.isChecked(),
-            slope_out if slope_out else "TEMPORARY_OUTPUT",
-            context,
-            feedback,
-        )
+
+        need_slope = need_vector or self.chk_load_slope.isChecked() or bool(slope_out)
+        slope_path = ""
+        if need_slope:
+            slope_path = compute_slope(
+                work_dem,
+                self.chk_slope_pct.isChecked(),
+                slope_out if slope_out else "TEMPORARY_OUTPUT",
+                context,
+                feedback,
+            )
 
         custom_len = self.spn_custom_thresh.value() if self.chk_custom_thresh.isChecked() else None
         kept_cnt, rej_cnt, used_thresh = generate_and_filter_contours(
@@ -996,33 +1021,6 @@ class ReliefIndexDialog(QDialog):
             f"rejected={rej_cnt.featureCount()} (threshold={used_thresh:.2f} m)."
         )
 
-        grid_type = 2 if self.cmb_grid_type.currentIndex() == 0 else 4
-        grid_size = self.spn_grid_size.value()
-        min_cov = self.spn_min_cov.value()
-        ri_field = RI_FIELDS[self.cmb_raster_field.currentIndex()]
-
-        features, fields = compute_ri_grid(
-            work_dem, kept_cnt, slope_path, grid_size, grid_type, min_cov, context, feedback
-        )
-
-        grid_out_path = self.txt_out_grid.text().strip() if save_outputs else ""
-        if grid_out_path and suffix:
-            root, ext = os.path.splitext(grid_out_path)
-            grid_out_path = f"{root}{suffix}{ext}"
-
-        grid_layer, saved_grid_path = self._save_vector_features(
-            features, fields, work_dem.crs(), "Polygon", grid_out_path, f"Relief_Index_Grid{suffix}"
-        )
-
-        raster_src_vec = saved_grid_path
-        if not raster_src_vec:
-            fd, tmp_gpkg = tempfile.mkstemp(prefix="ri_grid_", suffix=".gpkg")
-            os.close(fd)
-            os.remove(tmp_gpkg)
-            _, raster_src_vec = self._save_vector_features(
-                features, fields, work_dem.crs(), "Polygon", tmp_gpkg, "tmp_grid"
-            )
-
         raster_out_path = self.txt_out_raster.text().strip() if save_outputs else ""
         if raster_out_path and r_suf:
             root, ext = os.path.splitext(raster_out_path)
@@ -1031,29 +1029,79 @@ class ReliefIndexDialog(QDialog):
             fd, raster_out_path = tempfile.mkstemp(prefix=f"ri_raster{r_suf}_", suffix=".tif")
             os.close(fd)
 
+        raw_raster_target = raster_out_path
         if use_stage_b:
-            fd, raw_tif = tempfile.mkstemp(prefix="ri_raw_", suffix=".tif")
+            fd, raw_raster_target = tempfile.mkstemp(prefix="ri_raw_", suffix=".tif")
             os.close(fd)
-            rasterize_ri_grid(
-                raster_src_vec, work_dem, grid_size, grid_type, raw_tif,
-                field_name=ri_field, context=context, feedback=feedback
-            )
-            flt_b = self.cmb_flt_b.currentIndex()
-            win_b = self.spn_win_b.value()
-            in_m_b = self.cmb_unit_b.currentIndex() == 1
-            final_raster_path, _ = apply_focal_filter(
-                raw_tif, flt_b, win_b, in_m_b, raster_out_path, feedback
-            )
+
+        grid_layer = None
+        direct_res = None
+        if grid_type == 2:
+            try:
+                direct_res = compute_ri_square_direct(
+                    dem_layer=work_dem,
+                    contours_layer=kept_cnt,
+                    slope_raster_path=slope_path,
+                    grid_size=grid_size,
+                    min_coverage=min_cov,
+                    ri_field=ri_field,
+                    raster_out_path=raw_raster_target,
+                    need_vector=need_vector,
+                    vector_out_path=grid_out_path if need_vector else "",
+                    vector_layer_name=f"Relief_Index_Grid{suffix}",
+                    feedback=feedback,
+                )
+            except Exception as exc:
+                feedback.pushWarning(f"Fallback na ścieżkę wektorową ({exc})...")
+                direct_res = None
+
+        if direct_res is not None:
+            grid_layer = direct_res["grid_layer"]
+            if use_stage_b:
+                flt_b = self.cmb_flt_b.currentIndex()
+                win_b = self.spn_win_b.value()
+                in_m_b = self.cmb_unit_b.currentIndex() == 1
+                final_raster_path, _ = apply_focal_filter(
+                    raw_raster_target, flt_b, win_b, in_m_b, raster_out_path, feedback
+                )
+            else:
+                final_raster_path = direct_res["raster_path"]
         else:
-            final_raster_path = rasterize_ri_grid(
-                raster_src_vec, work_dem, grid_size, grid_type, raster_out_path,
-                field_name=ri_field, context=context, feedback=feedback
+            features, fields = compute_ri_grid(
+                work_dem, kept_cnt, slope_path, grid_size, grid_type, min_cov, context, feedback
             )
+            grid_layer, saved_grid_path = self._save_vector_features(
+                features, fields, work_dem.crs(), "Polygon", grid_out_path, f"Relief_Index_Grid{suffix}"
+            )
+            raster_src_vec = saved_grid_path
+            if not raster_src_vec:
+                fd, tmp_gpkg = tempfile.mkstemp(prefix="ri_grid_", suffix=".gpkg")
+                os.close(fd)
+                os.remove(tmp_gpkg)
+                _, raster_src_vec = self._save_vector_features(
+                    features, fields, work_dem.crs(), "Polygon", tmp_gpkg, "tmp_grid"
+                )
+            if use_stage_b:
+                rasterize_ri_grid(
+                    raster_src_vec, work_dem, grid_size, grid_type, raw_raster_target,
+                    field_name=ri_field, context=context, feedback=feedback
+                )
+                flt_b = self.cmb_flt_b.currentIndex()
+                win_b = self.spn_win_b.value()
+                in_m_b = self.cmb_unit_b.currentIndex() == 1
+                final_raster_path, _ = apply_focal_filter(
+                    raw_raster_target, flt_b, win_b, in_m_b, raster_out_path, feedback
+                )
+            else:
+                final_raster_path = rasterize_ri_grid(
+                    raster_src_vec, work_dem, grid_size, grid_type, raster_out_path,
+                    field_name=ri_field, context=context, feedback=feedback
+                )
 
         if save_outputs:
-            if self.chk_load_grid.isChecked():
+            if not force_raster_only and self.chk_load_grid.isChecked() and grid_layer is not None:
                 QgsProject.instance().addMapLayer(grid_layer)
-            if self.chk_load_raster.isChecked() and os.path.exists(final_raster_path):
+            if (self.chk_load_raster.isChecked() or force_raster_only) and final_raster_path and os.path.exists(final_raster_path):
                 r_lyr = QgsRasterLayer(final_raster_path, f"Relief_Index_Raster{r_suf}")
                 if r_lyr.isValid():
                     QgsProject.instance().addMapLayer(r_lyr)
@@ -1067,7 +1115,7 @@ class ReliefIndexDialog(QDialog):
                     "LineString", cnt_out, f"Poziomice{suffix}"
                 )
                 QgsProject.instance().addMapLayer(cnt_lyr)
-            if self.chk_load_slope.isChecked() and os.path.exists(slope_path):
+            if self.chk_load_slope.isChecked() and slope_path and os.path.exists(slope_path):
                 s_lyr = QgsRasterLayer(slope_path, f"Nachylenia{suffix}")
                 if s_lyr.isValid():
                     QgsProject.instance().addMapLayer(s_lyr)
@@ -1088,6 +1136,15 @@ class ReliefIndexDialog(QDialog):
             "ri_field": ri_field,
         }
 
+    def _compute_run_desc_stats(self, run_res: dict) -> dict:
+        if run_res.get("grid_layer") is not None:
+            vals = list(extract_vector_field_values(run_res["grid_layer"], run_res["ri_field"]).values())
+            return compute_descriptive_stats(vals)
+        r_path = run_res.get("raster_path")
+        if r_path and os.path.exists(r_path):
+            return compute_descriptive_stats(extract_raster_values(r_path))
+        return compute_descriptive_stats([])
+
     def run_pipeline(self):
         dem = self._get_selected_dem()
         if dem is None:
@@ -1106,6 +1163,52 @@ class ReliefIndexDialog(QDialog):
             self.tabs.setCurrentIndex(2)
             return
 
+        # Zabezpieczenie RAM przed uruchomieniem (Pre-flight check dla milionów poligonów)
+        grid_type = 2 if self.cmb_grid_type.currentIndex() == 0 else 4
+        grid_size = self.spn_grid_size.value()
+        n_cols, n_rows, n_cells = estimate_grid_cell_count(dem, grid_size)
+        want_vector = self.chk_load_grid.isChecked() or bool(self.txt_out_grid.text().strip())
+        force_raster_only = False
+
+        if want_vector and n_cells > 2_000_000:
+            est_vec_gb = (n_cells * 500.0) / (1024.0 ** 3)
+            est_ras_gb = (n_cells * 4.0) / (1024.0 ** 3)
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle("Ostrzeżenie pamięci RAM / RAM Safety Warning")
+            box.setText(
+                f"Wybrana siatka ({n_cols:,} × {n_rows:,} = {n_cells:,} oczek przy boku {grid_size:.2f} m) "
+                f"jest bardzo duża dla warstwy wektorowej poligonów!\n\n"
+                f"• Szacowane zużycie RAM dla wektora poligonów: ~{est_vec_gb:.1f} GB (ryzyko zawieszenia QGIS / Windows).\n"
+                f"• Tryb 'Tylko raster GeoTIFF' (bez poligonów): ~{max(0.2, est_ras_gb):.1f} GB RAM — szybki i bezpieczny.\n\n"
+                f"Wybierz tryb wykonania:"
+            )
+            btn_raster = box.addButton(
+                "Tylko raster GeoTIFF (zalecane)" if grid_type == 2 else "Zapisz jako raster (tylko kwadratowa)",
+                QMessageBox.ButtonRole.AcceptRole,
+            )
+            if grid_type != 2:
+                btn_raster.setEnabled(False)
+            btn_vec = box.addButton("Kontynuuj z siatką wektorową", QMessageBox.ButtonRole.DestructiveRole)
+            btn_cancel = box.addButton("Anuluj", QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_raster if grid_type == 2 else btn_cancel)
+            box.exec()
+
+            clicked = box.clickedButton()
+            if clicked == btn_cancel or clicked is None:
+                return
+            if clicked == btn_raster:
+                force_raster_only = True
+            elif clicked == btn_vec and not self.txt_out_grid.text().strip() and n_cells > 5_000_000:
+                QMessageBox.critical(
+                    self,
+                    "Brak ścieżki zapisu / Missing output path",
+                    f"Warstwa pamięciowa z {n_cells:,} poligonami przekroczy pamięć RAM i zamknie QGIS.\n"
+                    "Wskaż w zakładce 4 ścieżkę zapisu do pliku .gpkg (zapis strumieniowy) albo wybierz tryb 'Tylko raster GeoTIFF'.",
+                )
+                self.tabs.setCurrentIndex(3)
+                return
+
         self.log_box.clear()
         self.progress_bar.setValue(0)
         self.btn_run.setEnabled(False)
@@ -1115,6 +1218,12 @@ class ReliefIndexDialog(QDialog):
 
         try:
             configure_gdal_performance(feedback)
+            if force_raster_only:
+                feedback.pushInfo(
+                    f"Aktywowano bezpieczny tryb 'Tylko raster GeoTIFF' dla {n_cells:,} oczek "
+                    "(pominięto generowanie warstwy wektorowej poligonów)."
+                )
+
             base_dem = dem
             if self.chk_resample.isChecked():
                 target_res = self.spn_target_res.value()
@@ -1129,11 +1238,11 @@ class ReliefIndexDialog(QDialog):
 
             if dual_mode:
                 if use_b and not use_a:
-                    # Optymalizacja: przy samym Etapie B poziomice, nachylenia i siatka są identyczne —
-                    # liczymy je tylko raz, a wygładzanie nakładamy bezpośrednio na wynikowy raster RI.
-                    feedback.pushInfo("=== TRYB PORÓWNAWCZY (Etap B): Obliczanie bazy (poziomice, siatka, surowy raster) ===")
+                    feedback.pushInfo("=== TRYB PORÓWNAWCZY (Etap B): Obliczanie bazy (poziomice, siatka/raster surowy) ===")
                     res_raw = self._execute_single_run(
-                        base_dem, False, False, "", context, feedback, save_outputs=True, raster_suffix="_bez_wygl"
+                        base_dem, False, False, "", context, feedback,
+                        save_outputs=True, raster_suffix="_bez_wygl",
+                        force_raster_only=force_raster_only,
                     )
                     feedback.pushInfo("=== TRYB PORÓWNAWCZY (Etap B): Wygładzanie wynikowego rastra RI ===")
                     smoothed_raster_path = self.txt_out_raster.text().strip()
@@ -1150,7 +1259,7 @@ class ReliefIndexDialog(QDialog):
                     smoothed_raster_path, _ = apply_focal_filter(
                         res_raw["raster_path"], flt_b, win_b, in_m_b, smoothed_raster_path, feedback
                     )
-                    if self.chk_load_raster.isChecked() and os.path.exists(smoothed_raster_path):
+                    if (self.chk_load_raster.isChecked() or force_raster_only) and os.path.exists(smoothed_raster_path):
                         r_flt_lyr = QgsRasterLayer(smoothed_raster_path, "Relief_Index_Raster_wygladzony")
                         if r_flt_lyr.isValid():
                             QgsProject.instance().addMapLayer(r_flt_lyr)
@@ -1158,26 +1267,26 @@ class ReliefIndexDialog(QDialog):
                     ri_field = res_raw["ri_field"]
                     self._last_raster_path = smoothed_raster_path
                     self._last_ri_field = ri_field
-                    vals_raw = list(extract_vector_field_values(res_raw["grid_layer"], ri_field).values())
-                    self._last_desc_stats = compute_descriptive_stats(vals_raw)
+                    self._last_desc_stats = self._compute_run_desc_stats(res_raw)
                     self._last_comp_stats = compare_raster_files(res_raw["raster_path"], smoothed_raster_path)
                     self._last_stats_label = f"Raster {ri_field} (bez wygładzania vs Etap B)"
                 else:
                     feedback.pushInfo("=== DUAL RUN 1/2 (RAW) ===")
                     res_raw = self._execute_single_run(
-                        base_dem, False, False, "_bez_wygl", context, feedback, save_outputs=True
+                        base_dem, False, False, "_bez_wygl", context, feedback,
+                        save_outputs=True, force_raster_only=force_raster_only,
                     )
                     feedback.pushInfo("=== DUAL RUN 2/2 (SMOOTHED) ===")
                     res_flt = self._execute_single_run(
-                        base_dem, use_a, use_b, "_wygladzony", context, feedback, save_outputs=True
+                        base_dem, use_a, use_b, "_wygladzony", context, feedback,
+                        save_outputs=True, force_raster_only=force_raster_only,
                     )
                     ri_field = res_flt["ri_field"]
                     self._last_raster_path = res_flt["raster_path"]
                     self._last_ri_field = ri_field
-                    vals_flt = list(extract_vector_field_values(res_flt["grid_layer"], ri_field).values())
-                    self._last_desc_stats = compute_descriptive_stats(vals_flt)
+                    self._last_desc_stats = self._compute_run_desc_stats(res_flt)
 
-                    if use_b:
+                    if use_b or force_raster_only or res_raw["grid_layer"] is None or res_flt["grid_layer"] is None:
                         self._last_comp_stats = compare_raster_files(res_raw["raster_path"], res_flt["raster_path"])
                         self._last_stats_label = f"Raster {ri_field} (raw vs smoothed)"
                     else:
@@ -1185,15 +1294,15 @@ class ReliefIndexDialog(QDialog):
                         self._last_stats_label = f"Grid {ri_field} (raw vs smoothed)"
             else:
                 res = self._execute_single_run(
-                    base_dem, use_a, use_b, "", context, feedback, save_outputs=True
+                    base_dem, use_a, use_b, "", context, feedback,
+                    save_outputs=True, force_raster_only=force_raster_only,
                 )
                 ri_field = res["ri_field"]
                 self._last_raster_path = res["raster_path"]
                 self._last_ri_field = ri_field
-                vals = list(extract_vector_field_values(res["grid_layer"], ri_field).values())
-                self._last_desc_stats = compute_descriptive_stats(vals)
+                self._last_desc_stats = self._compute_run_desc_stats(res)
                 self._last_comp_stats = None
-                self._last_stats_label = f"Grid {ri_field}"
+                self._last_stats_label = f"Raster {ri_field}" if res["grid_layer"] is None else f"Grid {ri_field}"
 
             self._populate_stats_tables(self._last_desc_stats, self._last_comp_stats)
             self.progress_bar.setValue(100)
